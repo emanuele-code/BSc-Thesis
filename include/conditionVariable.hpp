@@ -8,7 +8,7 @@
  * calling thread (BLOCKED, it leaves the READY list) until another thread calls
  * thread_signal (wakes the thread that waits since more time) or thread_broadcast
  * (wakes all of them). The condition must always be checked in a loop:
- *     while(items == 0) thread_wait(&not_empty);
+ *     while(items == 0) thread_wait(&can_produce);
  * No mutex is needed: the threads are cooperative, so nobody can interrupt a thread
  * between the check of the condition and the thread_wait.
  *
