@@ -93,11 +93,11 @@ int main() {
 | Function / type | Description |
 |---|---|
 | `Thread<N>` | Memory of one thread: TCB + stack of `N` bytes (`N >= 64`). Must be `static` or global |
-| `TCB *thread_create(Thread<N> *t, void *(*fn)(void *), void *args)` | Prepares the thread and puts it in the READY list. It starts when the scheduler reaches it. Returns the TCB, to be used with `thread_join` or `thread_detach`, or `nullptr` if the `Thread` is still in use (see "Reusing a Thread") |
+| `TCB *thread_create(Thread<N> *tcb, void *(*fn)(void *), void *args)` | Prepares the thread and puts it in the READY list. It starts when the scheduler reaches it. Returns the TCB, to be used with `thread_join` or `thread_detach`, or `nullptr` if the `Thread` is still in use (see "Reusing a Thread") |
 | `void thread_yield()` | Gives the CPU to the next READY thread (round robin) |
 | `void thread_sleep(uint32_t ms)` | Waits at least `ms` milliseconds giving the CPU to the others (polling on the tick) |
-| `void thread_join(TCB *t, void **retval)` | Waits for the thread to terminate and copies its return value in `*retval` (can be `nullptr`). Returns at once if `t` is `nullptr`. Do not use it on a detached thread |
-| `void thread_detach(TCB *t)` | Nobody will join the thread: when it finishes it goes straight to `TERMINATED` and its return value is discarded. On a thread that is already `ZOMBIE` it makes it `TERMINATED` at once. Does nothing if `t` is `nullptr` |
+| `void thread_join(TCB *tcb, void **retval)` | Waits for the thread to terminate and copies its return value in `*retval` (can be `nullptr`). Returns at once if `tcb` is `nullptr`. Do not use it on a detached thread |
+| `void thread_detach(TCB *tcb)` | Nobody will join the thread: when it finishes it goes straight to `TERMINATED` and its return value is discarded. On a thread that is already `ZOMBIE` it makes it `TERMINATED` at once. Does nothing if `tcb` is `nullptr` |
 | `uint16_t Thread<N>::stack_used()` | Maximum number of stack bytes used so far, to choose `N` |
 
 ### Thread states
@@ -106,8 +106,8 @@ int main() {
 |---|---|
 | `TERMINATED` | The `Thread` is not in use: it was never created, or it finished and was joined, or it finished and was detached. It can be created again |
 | `READY` | The thread is in the READY list (it is running or waiting for its turn) |
-| `BLOCKED` | The thread waits on a `CondVar`, it is not in the READY list |
-| `ZOMBIE` | The thread finished and nobody has read its return value yet |
+| `BLOCKED` | The thread waits on a `CondVar`, it is not in the READY list, but in the `wait_list` of the corresponding `CondVar` |
+| `ZOMBIE` | The thread finished and nobody has read its return value yet; `thread_join` or `thread_detach` can be used on a thread with this state |
 
 A new `Thread` (static or global) starts as `TERMINATED`. Transitions:
 
@@ -129,21 +129,24 @@ A thread that nobody joins can be detached, so its `Thread` is free again as soo
 ```cpp
 static Thread<64> t_blink;
 
-void *blink3(void *) {
-    for(int i = 0; i < 3; i++) { DP13::toggle(); thread_sleep(200); }
+void *blinker(void *) {
+    for(int i = 0; i < 3; i++) { // blink one time the led on digital pin 13
+        DP13::toggle(); 
+        thread_sleep(200); 
+    }
     return nullptr;
 }
 
 // every time the activity is needed (for example at a button press):
-TCB *t = thread_create(&t_blink, blink3, nullptr);   // nullptr if the previous run is still going
-thread_detach(t);                                    // safe with nullptr; the Thread is free when blink3 ends
+TCB *tcb = thread_create(&t_blink, blinker, nullptr);   // nullptr if the previous run is still going
+thread_detach(tcb);                                     // safe with nullptr; the Thread is free when blinker ends
 ```
 
-The function does not have to be the same: the same `Thread` can run `blinker<DP7>` now and `blinker<DP9>` the next time, so one stack serves different activities one after the other. A few rules:
+The function does not have to be the same: the same `Thread` can run `blinker<DP13>` now and `blinker<DP12>` the next time, so one stack serves different activities one after the other. A few rules:
 
 - Only a thread that returns can be reused. A thread with an endless loop (`for(;;)`) never becomes `TERMINATED`.
 - `N` must be enough for the most demanding function that runs on the `Thread`.
-- The stack is painted again at every `thread_create`: what must survive between two runs (for example the position of a motor) has to be global or `static`, not a local variable.
+- The stack is painted again at every `thread_create`: what must survive between two runs has to be global or `static`, not a local variable.
 
 ### Condition variables (control synchronization)
 
@@ -179,30 +182,30 @@ A producer and a consumer share a buffer of 3 items. The producer is faster, so 
 #include "thread.hpp"
 #include "hal.hpp"
 
-static CondVar not_full;                     // the producer waits here when the buffer is full
-static CondVar not_empty;                    // the consumer waits here when the buffer is empty
+static CondVar can_produce;                  // the producer waits here when the buffer is full
+static CondVar can_consume;                  // the consumer waits here when the buffer is empty
 static volatile uint8_t items = 0;           // produced and not yet consumed (0..3)
 
 void *producer(void *) {
     for(;;) {
-        while(items >= 3) thread_wait(&not_full);       // buffer full: BLOCKED
+        while(items >= 3) thread_wait(&can_produce);       // buffer full: BLOCKED
 
         DP13::toggle();                                 // pin 13 changes at every item produced
         thread_sleep(500);                              // time needed to produce
         items++;
-        thread_signal(&not_empty);                      // wake up the consumer, if it waits
+        thread_signal(&can_consume);                      // wake up the consumer, if it waits
     }
     return nullptr;
 }
 
 void *consumer(void *) {
     for(;;) {
-        while(items == 0) thread_wait(&not_empty);      // buffer empty: BLOCKED
+        while(items == 0) thread_wait(&can_consume);    // buffer empty: BLOCKED
 
         DP12::toggle();                                 // pin 12 changes at every item consumed
         thread_sleep(1200);                             // time needed to consume
         items--;
-        thread_signal(&not_full);                       // wake up the producer, if it waits
+        thread_signal(&can_produce);                    // wake up the producer, if it waits
     }
     return nullptr;
 }
